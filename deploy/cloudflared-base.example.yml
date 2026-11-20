@@ -1,0 +1,10 @@
+# base.example.com -> the hub on this computer (127.0.0.1:8770). Copy to ~/.cloudflared/base.yml.
+# Made with (the UUID, not the name: see docs/SETUP.md):
+#   cloudflared tunnel create base
+#   cloudflared tunnel route dns <the tunnel's UUID> base.example.com
+tunnel: <the tunnel's UUID, printed by `cloudflared tunnel create base`>
+credentials-file: C:\Users\<name>\.cloudflared\<the tunnel's UUID>.json   # on Linux: /home/<you>/.cloudflared/...
+ingress:
+  - hostname: base.example.com
+    service: http://127.0.0.1:8770
+  - service: http_status:404

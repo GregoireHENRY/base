@@ -1,0 +1,37 @@
+# A computer's node: what it shares with base and how it reaches the hub, in ~/.config/base/node.toml (or
+# $XDG_CONFIG_HOME/base/node.toml), readable by its owner only. Written by `base join <hub> --name <name>` (it asks
+# for the token) or, on the hub's own computer, by `base nodes add home --write`; then adjust what it shares.
+
+[node]
+name = "work"                              # as added on the hub: work, home...
+hub = "wss://base.example.com/node"        # on the hub's own computer: "ws://127.0.0.1:8770/node"
+token = "node-..."                         # never shown again by the hub: lost, add the computer again
+
+# The folders shared (name = folder).
+[roots]
+home = "~"                                 # on Windows, C:\Users\<name>
+# What lives outside the user folder, and other drives:
+# projects = "C:/projects"
+# data = "D:/"
+
+[files]
+writable = true                            # false: browse and read only
+# Private unless opened here: hidden folders (.config, .claude, .ssh...) at the top of a shared folder, macOS's
+# Library, Windows's AppData, and the XDG_CONFIG_HOME folder when it is set.
+# allow = [".config", ".claude", "Library", "AppData"]   # their whole content; ["**"] opens every one
+# Credentials stay closed even then (SSH/GPG keys, .env files, *.pem, *.key, tokens, keychains, .netrc...): whoever
+# holds your key or one of your logged-in devices would get them too. To open them as well:
+# secrets = true
+# deny = ["*.sqlite"]                      # more private names, anywhere
+
+# A terminal in Files: a shell on this computer, opened in the folder shown (PowerShell on Windows, the login shell
+# elsewhere). Off unless turned on here, and never where files are read-only. It runs as you, past every rule above:
+# whoever holds your key or one of your logged-in devices could read the credentials, or run anything, through it.
+# [terminal]
+# enabled = true
+# shell = "pwsh"                           # another shell than the default (a path, or [program, arguments...])
+
+# Where Claude Code keeps its sessions, when not ~/.claude. A node in WSL with Claude Code running on Windows finds
+# it by itself when there is one Windows user: /mnt/c/Users/<name>/.claude.
+# [claude]
+# dir = "/mnt/c/Users/<name>/.claude"

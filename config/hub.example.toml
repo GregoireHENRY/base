@@ -1,0 +1,8 @@
+# The hub's settings, on the computer that serves the site.
+# Copy to ~/.config/base/hub.toml (or $XDG_CONFIG_HOME/base/hub.toml). The personal key and the nodes' tokens are not
+# here: `base key new` and `base nodes add <name>` keep their digests in the hub's database.
+
+[hub]
+listen = "127.0.0.1:8770"                # only on this computer: cloudflared brings the outside to it
+public_url = "https://base.example.com"  # the site's address; requests from other origins are refused
+# db = "~/.local/state/base/hub.db"      # where the database lives (default)

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0b0d">
+<meta name="referrer" content="no-referrer">
+<title>base</title>
+<link rel="icon" href="/static/icons/base-192.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/css/app.css">
+<script src="/static/js/theme.js"></script>
+<script type="module" src="/static/js/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <nav class="tabs" id="tabs">
+    <button data-tab="inbox">Inbox <span class="count" id="inbox-count" hidden></span></button>
+    <button data-tab="board">Board</button>
+    <button data-tab="agents">Agents</button>
+    <button data-tab="projects">Projects</button>
+    <button data-tab="git">Git</button>
+    <button data-tab="files">Files</button>
+    <button data-tab="activity">Activity</button>
+  </nav>
+  <div class="nodes" id="nodes"></div>
+  <button id="theme" title="Light or dark"></button>
+</header>
+<main id="main"></main>
+</body>
+</html>

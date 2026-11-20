@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the notification's "b": white on nothing, as Android draws them (see ic_launcher_fg.xml) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="nonZero"
+        android:pathData="M5.76,2.4 H8.64 V21.6 H5.76 Z
+            M6.72,15.84 a5.76,5.76 0 1,1 11.52,0 a5.76,5.76 0 1,1 -11.52,0 Z
+            M9.6,15.84 a2.88,2.88 0 1,0 5.76,0 a2.88,2.88 0 1,0 -5.76,0 Z" />
+</vector>

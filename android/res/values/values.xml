@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the site's dark top bar and page: shown before the page draws, and behind the system's bars -->
+    <color name="head">#0b0b0d</color>
+    <color name="page">#101113</color>
+    <color name="icon_back">#16171a</color>
+    <color name="icon_ink">#e6e6e8</color>
+
+    <style name="Base" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:colorPrimary">@color/head</item>
+        <item name="android:colorAccent">@color/icon_ink</item>
+    </style>
+</resources>

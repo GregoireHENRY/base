@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "base",
+  "short_name": "base",
+  "description": "Your computers' agents, projects and files, in one place",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101113",
+  "theme_color": "#0b0b0d",
+  "icons": [
+    { "src": "/static/icons/base-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/base-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/base-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

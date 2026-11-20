@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.db
+*.db-shm
+*.db-wal
+/local/
+.DS_Store
+
+# the Android app: its build, and the APK the hub serves (built by deploy/android.py)
+/android/build/
+/src/base/web/app/

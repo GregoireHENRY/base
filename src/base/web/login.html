@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0b0d">
+<meta name="referrer" content="no-referrer">
+<title>base</title>
+<link rel="icon" href="/static/icons/base-192.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/css/app.css">
+<script src="/static/js/theme.js"></script>
+<script src="/static/js/login.js" defer></script>
+</head>
+<body>
+<form class="login wait" id="login">
+  <h1>base</h1>
+  <input type="password" id="key" placeholder="Your key" autocomplete="current-password" required>
+  <input type="text" id="device" placeholder="This device's name" autocomplete="off" maxlength="80">
+  <button type="submit" class="primary">Enter</button>
+  <div class="muted small" id="msg">The key is typed once on each device; the device is then remembered.</div>
+</form>
+</body>
+</html>

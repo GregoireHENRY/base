@@ -1,0 +1,63 @@
+# Your projects, on the hub's computer: ~/.config/base/projects.toml. Edited by hand (or by an agent); base reads it
+# again when it changes. Sessions and reports for folders no project claims still show, under their folder's name.
+#
+# paths: where the project lives on each computer (node name = path), in that computer's style: ~/projects/x on a
+# Mac or Linux, C:/projects/x (or 'C:\projects\x') on Windows, where ~ is the Windows user folder.
+# agents: the Claude Code session names working on it.
+# results / papers: patterns for the newest files to show, relative to each path: '*' stays in a folder,
+# '**/' crosses any number of them ('out/**/*.png' is every PNG under out).
+# area: the heading the project is listed under on the Projects page.
+
+# work
+
+[[project]]
+id = "sim"
+name = "Simulation"
+area = "work"
+about = "A simulation code, its runs and its viewer"
+links = { site = "https://sim.example.com" }
+paths = { work = "~/projects/sim", home = "C:/projects/sim" }
+agents = ["work-sim", "home-sim"]
+results = ["out/*.png", "out/*/*.png", "out/**/*.svg"]
+
+[[project]]
+id = "pipeline"
+name = "Data pipeline"
+area = "work"
+about = "Raw data in; calibrated products and their plots out"
+paths = { work = "~/projects/pipeline" }
+agents = ["work-pipeline"]
+results = ["out/plots/*.png", "out/plots/*/*.png"]
+
+[[project]]
+id = "paper"
+name = "Paper: first results"
+area = "work"
+paths = { work = "~/projects/paper" }
+papers = ["main.pdf", "*.pdf"]
+results = ["fig/*.pdf", "fig/*.png"]
+
+[[project]]
+id = "thesis"
+name = "Thesis"
+area = "work"
+paths = { work = "~/projects/thesis" }
+papers = ["*.pdf", "**/main.pdf"]
+
+[[project]]
+id = "base"
+name = "base"
+area = "work"
+about = "This control room"
+links = { site = "https://base.example.com" }
+paths = { work = "~/projects/base", home = "C:/projects/base" }
+agents = ["work-main", "home-main"]
+
+# personal
+
+[[project]]
+id = "recipes"
+name = "recipes"
+area = "personal"
+paths = { home = "C:/projects/recipes" }
+agents = ["home-recipes"]
