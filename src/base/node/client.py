@@ -15,11 +15,13 @@ import os
 import platform
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from pathlib import Path
 
@@ -42,7 +44,8 @@ INDEXES = 8
 # what this node can do beyond the first version, for the hub to ask only what it can (an older node lacks them)
 FEATURES = ["fs.raw.range", "sessions.step", "sessions.image", "sessions.mode", "sessions.command", "statusline",
             "share", "sessions.close", "sessions.switched",  # switched: /model, /effort read from the transcript
-            "terminal"]  # a shell opened from Files, where node.toml turns it on
+            "terminal",  # a shell opened from Files, where node.toml turns it on
+            "sessions.attach"]  # any file with a message (a PDF...), not only an image
 LOCK_WAIT = 5  # seconds between two looks, for a second node, at whether the first has stopped
 # Termux on an Android phone: base shows it the switch between sharing its files and being a viewer only, and its
 # wake lock follows (sharing, the phone stays awake for the hub; a viewer only, it sleeps as it likes)
@@ -62,6 +65,30 @@ def image_kind(data: bytes) -> str | None:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
     return next((ext for magic, ext in IMAGE_KINDS if data.startswith(magic)), None)
+
+
+# a file sent with a message (a PDF, a deck, a table), in pieces: a request to the hub is at most 16 MB
+ATTACH_MAX = 64 * 1024 * 1024
+ATTACH_DIR = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")  # each file's own folder, which keeps its name free
+WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(10)), *(f"LPT{i}" for i in range(10))}
+
+
+def attach_name(name: str) -> str:
+    """A file's name as kept for a session: its last part, its letters without their accents, and the rest of what a
+    path in a message could break on made _ (a space ends Claude Code's @path): "Présentation finale.pdf" is
+    Presentation_finale.pdf. Its extension kept, 120 characters at most; never empty, nor a name Windows keeps for a
+    device. Given its own result, it gives it back: the pieces after the first name the file by it."""
+    name = re.split(r"[\\/]", name or "")[-1]
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    stem, dot, ext = name.rpartition(".")
+    if not dot:
+        stem, ext = name, ""
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._")
+    ext = re.sub(r"[^A-Za-z0-9_-]+", "_", ext).strip("_")[:12]
+    if not stem or stem.split(".")[0].upper() in WINDOWS_DEVICES:
+        stem = f"file_{stem}" if stem else "file"
+    stem = stem[: 119 - len(ext) if ext else 120].rstrip("._") or "file"
+    return f"{stem}.{ext}" if ext else stem
 
 
 class Node:
@@ -96,6 +123,7 @@ class Node:
             "sessions.subagents": self.subagents,
             "sessions.step": self.step,
             "sessions.image": self.image,
+            "sessions.attach": self.attach,
             "sessions.mode": sessions.mode,
             "sessions.command": sessions.command,
             "sessions.prompt": sessions.prompt,
@@ -200,6 +228,46 @@ class Node:
                 pass
         p = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.{ext}"
         p.write_bytes(raw)
+        return {"path": str(p)}
+
+    def attach(self, filename: str, data: str, offset: int = 0, last: bool = True, part: str = "") -> dict:
+        """A file the user picked, pasted or dropped into a message (a PDF, not only images), saved where
+        this computer's sessions open it: the message names it by its path. Under its own name, which tells the agent
+        what it is, in a folder of its own. It comes in pieces, a request to the hub being at most 16 MB: the first
+        (offset 0) gives the part to name in the next ones, the last the path. Kept a month, as images are.
+        filename, not name: the hub's call(name, method, **params) takes name for the computer's."""
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except ValueError:
+            raise FsError("bad_request", "not base64") from None
+        folder = state_dir() / "attachments"
+        if offset == 0:
+            cut = time.time() - IMAGE_DAYS * 86400
+            for old in folder.iterdir() if folder.is_dir() else ():
+                try:
+                    if old.is_dir() and old.stat().st_mtime < cut:
+                        shutil.rmtree(old, ignore_errors=True)
+                except OSError:
+                    pass
+            part = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}/{attach_name(filename)}"
+            (folder / part).parent.mkdir(parents=True)
+        else:
+            sub, _, fname = part.partition("/")
+            if not ATTACH_DIR.fullmatch(sub) or attach_name(fname) != fname or not (folder / sub).is_dir():
+                raise FsError("bad_request", "no such file on its way")
+        p = folder / part
+        tmp = p.with_name(p.name + ".part")
+        have = tmp.stat().st_size if tmp.exists() else 0
+        if offset != have:
+            raise FsError("bad_request", "a piece of the file went missing: send it again")
+        if have + len(raw) > ATTACH_MAX:
+            shutil.rmtree(p.parent, ignore_errors=True)
+            raise FsError("too_big", f"larger than {ATTACH_MAX // 2**20} MB")
+        with tmp.open("ab") as f:
+            f.write(raw)
+        if not last:
+            return {"part": part}
+        tmp.replace(p)
         return {"path": str(p)}
 
     def latest(self, path: str, patterns: list[str], limit: int = 24) -> list[dict]:

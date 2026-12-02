@@ -27,7 +27,21 @@ function parse() {
   return { tab: VIEWS[tab] ? tab : 'inbox', args: rest.map((a) => decodeURIComponent(a)) };
 }
 
+// each tab where it was left (a click on Agents brings back the chat that was open, on Files the folder): its last
+// address, kept in this browser. A click on the tab already open goes to its start, as before.
+const TABS = 'base-tabs';
+let last = {};
+try { last = JSON.parse(localStorage.getItem(TABS) || '{}') || {}; } catch (e) { /* none kept */ }
+
+function remember() {
+  const { tab } = parse();
+  if (location.hash.slice(1).split('/')[0] !== tab || last[tab] === location.hash) return;
+  last[tab] = location.hash;
+  try { localStorage.setItem(TABS, JSON.stringify(last)); } catch (e) { /* for this page only */ }
+}
+
 function route() {
+  remember();
   const { tab, args } = parse();
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.tab === tab);
   if (current && current.name === tab && current.view.route) {
@@ -133,7 +147,10 @@ async function poll() {
 
 document.getElementById('tabs').addEventListener('click', (e) => {
   const b = e.target.closest('button');
-  if (b) location.hash = '#' + b.dataset.tab;
+  if (!b || !b.dataset.tab) return;
+  remember(); // the open tab's address now: a view may have changed it without a hashchange
+  const tab = b.dataset.tab;
+  location.hash = tab !== parse().tab && last[tab] ? last[tab] : '#' + tab;
 });
 
 // the theme's icon, drawn: the ☾ and ☀ characters sit off-centre in most fonts

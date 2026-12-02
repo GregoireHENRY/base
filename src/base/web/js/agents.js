@@ -2,8 +2,9 @@
 // answers, what it did in between folded away (Q&A) or one foldable line per step, as the Claude app shows it
 // (Conversation). A turn still running says so, with what it does now. A live session in a herdr pane takes a reply
 // from the box at the bottom: typed, quoting paragraphs of the agent's texts (each with its own answer, all sent
-// together), with images pasted or picked.
-import { h, api, ago, since, when, iso, sym, go, toast, state, plain, qs, SESSION_LABEL, sendOnEnter, foldHead, isFolded, toggleFold, ordered, mover, shrink, handoff } from './ui.js';
+// together), with files (images, PDFs...) picked, pasted, or dropped on the chat.
+import { h, api, ago, since, when, iso, sym, go, toast, state, plain, qs, SESSION_LABEL, sendOnEnter, foldHead, isFolded, toggleFold, ordered, mover, handoff } from './ui.js';
+import { attach as attachFiles, chips, drop, dropZone, pasted } from './attach.js';
 
 export const full = true;
 let root = null;
@@ -16,7 +17,7 @@ let refresh = null;
 let ticker = null;
 let seenStatus = null; // the open session's status when its chat was last drawn
 let selText = ''; // the agent's text selected in the chat, to quote
-const drafts = {}; // node/id -> { quotes: [{ text, reply }], text, images: [{ url, path }] }
+const drafts = {}; // node/id -> { quotes: [{ text, reply }], text, files: [{ name, image, url, path... }] } (attach.js)
 const openSteps = new Set(); // steps unfolded, kept open across refreshes
 const stepCache = new Map(); // step id -> its input and output, once finished
 
@@ -32,6 +33,7 @@ export function mount(el, args) {
   let shut = false;
   try { shut = localStorage.getItem('base-agents-list') === 'hidden'; } catch (e) { /* shown */ }
   root.append(h('div', { class: `split${shut ? ' shut' : ''}` }, h('div', { class: 'list' }), h('div', { class: 'detail' })));
+  dropZone(root.querySelector('.detail'), attach, canReply); // files dropped anywhere on the chat go with the reply
   route(args);
 }
 
@@ -918,7 +920,7 @@ function toggleQuote(text) {
   drawReply(true);
 }
 
-// the reply being written, per session, kept across refreshes (and, but for its images, across reloads)
+// the reply being written, per session, kept across refreshes (and, but for its files, across reloads)
 function draftKey() { return `${sel.node}/${sel.id}`; }
 
 function draft() {
@@ -926,7 +928,7 @@ function draft() {
   if (!drafts[k]) {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(`base-draft:${k}`) || 'null'); } catch (e) { /* none */ }
-    drafts[k] = { quotes: Array.isArray(saved?.quotes) ? saved.quotes : [], text: saved?.text || '', images: [] };
+    drafts[k] = { quotes: Array.isArray(saved?.quotes) ? saved.quotes : [], text: saved?.text || '', files: [] };
   }
   return drafts[k];
 }
@@ -1027,28 +1029,22 @@ function drawReply(force, focusLast) {
     return h('div', { class: 'quote' }, h('div', { class: 'qtext' }, q.text),
       h('button', { class: 'x', title: 'Take this quote out', onclick: () => toggleQuote(q.text) }, '×'), ta);
   });
-  const thumbs = d.images.map((im) => h('span', { class: `thumb${im.path ? '' : ' up'}`, title: im.path ? '' : 'Sending it to the computer…' },
-    h('img', { src: im.url, alt: 'an image to send' }),
-    h('button', { class: 'x', title: 'Take it out', onclick: () => { d.images.splice(d.images.indexOf(im), 1); URL.revokeObjectURL(im.url); drawReply(true); } }, '×')));
   const ta = h('textarea', { dataset: { role: 'text' },
-    placeholder: s.status === 'input' ? 'It is waiting at a question or an approval: see Screen' : `Reply to ${s.title || s.name || 'this session'} (⌘/Ctrl+Enter); paste an image here` });
+    placeholder: s.status === 'input' ? 'It is waiting at a question or an approval: see Screen' : `Reply to ${s.title || s.name || 'this session'} (⌘/Ctrl+Enter); drop or paste files here` });
   ta.value = d.text;
   ta.addEventListener('input', () => { d.text = ta.value; saveDraft(); fit(ta); });
-  ta.addEventListener('paste', (e) => {
-    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
-    if (files.length) { e.preventDefault(); attach(files); }
-  });
+  ta.addEventListener('paste', (e) => { const files = pasted(e); if (files.length) attach(files); });
   sendOnEnter(ta, send);
-  const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+  const pick = h('input', { type: 'file', multiple: true, hidden: true });
   pick.addEventListener('change', () => { attach([...pick.files]); pick.value = ''; });
   const n = d.quotes.length;
   detail.append(h('div', { class: 'reply', dataset: { key } }, grip(ta),
     n ? h('div', { class: 'quotes' }, ...quotes) : null,
-    thumbs.length ? h('div', { class: 'thumbs' }, ...thumbs) : null,
+    chips(d.files, () => drawReply(true)),
     ta,
     h('div', { class: 'actions' }, // the buttons only (the notes beside them were useless and took room)
       h('button', { class: 'primary', onclick: send }, n > 1 ? `Send (${n} quotes)` : 'Send'),
-      h('button', { onclick: () => pick.click(), title: 'Attach an image (or paste one in the box)' }, 'Image'), pick,
+      h('button', { onclick: () => pick.click(), title: 'Attach files: a PDF, an image… (or drop them on the chat, or paste one in the box)' }, 'Attach'), pick,
       n ? h('button', { onclick: () => { d.quotes = []; saveDraft(); markQuoted(); drawReply(true); } }, 'Clear quotes') : null)));
   const box = detail.querySelector('.reply');
   fit(ta);
@@ -1103,7 +1099,7 @@ function grip(ta) {
   return g;
 }
 
-// what is sent: each quote ("> " lines) with its answer, then the rest, then the images, by their path on the computer
+// what is sent: each quote ("> " lines) with its answer, then the rest, then the files, by their path on the computer
 function compose(d) {
   const parts = d.quotes.map((q) => {
     const text = q.text.length > 8000 ? `${q.text.slice(0, 7999)}…` : q.text;
@@ -1111,7 +1107,7 @@ function compose(d) {
     return q.reply.trim() ? `${quoted}\n\n${q.reply.trim()}` : quoted;
   });
   if (d.text.trim()) parts.push(d.text.trim());
-  if (d.images.length) parts.push(d.images.map((im) => `@${im.path}`).join('\n'));
+  if (d.files.length) parts.push(d.files.map((f) => `@${f.path}`).join('\n'));
   return parts.join('\n\n');
 }
 
@@ -1123,7 +1119,7 @@ async function send() {
   const s = session();
   if (!s || !canReply() || sending) return;
   const d = draft();
-  if (d.images.some((im) => !im.path)) { toast('An image is still on its way to the computer…'); return; }
+  if (d.files.some((f) => !f.path)) { toast('A file is still on its way to the computer…'); return; }
   const text = compose(d);
   if (!text) return;
   const btn = root.querySelector('.reply .actions .primary');
@@ -1141,8 +1137,8 @@ async function send() {
     (pending[draftKey()] ||= []).push({ text, at: Date.now(), from, before: copies(view, text, from), stuck });
     if (stuck) toast('Typed into it, but it has not started on it: Press Enter on it below, or look at its Screen', 6000);
     setTimeout(() => loadTurns(), STUCK_AFTER + 1000); // still not in its transcript then: Press Enter shows
-    for (const im of d.images) URL.revokeObjectURL(im.url);
-    Object.assign(d, { quotes: [], text: '', images: [] });
+    for (const f of [...d.files]) drop(d.files, f);
+    Object.assign(d, { quotes: [], text: '', files: [] });
     saveDraft();
     markQuoted();
     // the page stays where you read: a long answer answered a paragraph at a time sent you to the bottom
@@ -1156,24 +1152,11 @@ async function send() {
   } catch (e) { toast(e.code === 'agent_blocked' ? 'It is waiting at a question or an approval: answer it from Screen' : e.message, 6000); }
 }
 
-// an image pasted or picked: saved on the session's computer, where the agent opens it by its path
-async function attach(files) {
+// files picked, pasted or dropped: saved on the session's computer, where the agent opens them by their path
+function attach(files) {
   const s = session();
-  if (!s) return;
-  const d = draft();
-  for (const f of files.filter((x) => x.type.startsWith('image/')).slice(0, 6)) {
-    const im = { url: URL.createObjectURL(f), path: null };
-    d.images.push(im);
-    drawReply(true);
-    try {
-      im.path = (await api('POST', `/api/agents/${encodeURIComponent(s.node)}/image`, { data: await shrink(f) })).path;
-    } catch (e) {
-      d.images.splice(d.images.indexOf(im), 1);
-      URL.revokeObjectURL(im.url);
-      toast(e.code === 'unknown' ? 'This computer runs an older base: it cannot take images yet.' : e.message, 6000);
-    }
-    drawReply(true);
-  }
+  if (!s || !canReply()) return;
+  attachFiles(s.node, files, draft().files, () => drawReply(true));
 }
 
 async function subagents() {

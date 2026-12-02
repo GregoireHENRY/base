@@ -8,16 +8,22 @@ simulation code, a data pipeline and two papers moving together), who keeps losi
 running, what is blocked waiting for them, and which finished work needs a review: chats flood, and the message that
 mattered is lost among the rest.
 
-- **Inbox**: what needs you now: agents waiting for an answer or an approval, the questions they asked, finished
-  work to review, new results. A history keeps everything it showed.
+- **Inbox**: what needs you now: agents waiting for an answer or an approval, the questions they asked, the steps
+  only you can take (marked done, not answered), finished work to review (shown by what its agent says it did), new
+  results. A history keeps everything it showed.
 - **Board**: every project's tasks: needs you, in progress, blocked, to do, to review, done. Written by you and by
-  the agents themselves; related tasks can be linked, and their agents are told of each other's progress.
+  the agents themselves; related tasks can be linked, and their agents are told of each other's progress. The pages
+  and files a task names are links, its results too, a file opening in Files.
 - **Agents**: every Claude Code session on every computer, live or past; its chat read without the noise (your
-  messages and its answers, tool calls folded away), and a box to reply, as if typed at its keyboard.
+  messages and its answers, tool calls folded away, the files it names a click away in Files), and a box to reply,
+  as if typed at its keyboard, with files to go along (a PDF, an image: picked, pasted or dropped on the chat).
 - **Git**: every repository: commits not pushed, changes not committed, each commit and its diff.
 - **Files**: the folders each computer shares: browse, preview (Markdown, PDF, images, CSV, FITS, 3D meshes, audio,
-  video), edit (a save never overwrites a change made meanwhile, and keeps the version it replaced), upload, move;
-  a terminal on that computer, opened in the folder shown, where it is turned on.
+  video, and presentations as PDF pages, made by LibreOffice or PowerPoint on the hub's computer), edit (a save never
+  overwrites a change made meanwhile, and keeps the version it replaced), upload, move, copy a file's path from the
+  right-click menu; a terminal on that computer, opened in the folder shown, where it is turned on.
+
+Each tab opens again where you left it.
 - **Projects**: each project's state as its agents report it, its links, its latest results and papers.
 
 Agents keep it up to date themselves: base's MCP server gives every Claude Code session tools to report its status,

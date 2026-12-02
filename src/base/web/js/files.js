@@ -2,7 +2,7 @@
 // text as is; images, PDFs, 3D meshes (OBJ, STL, PLY, GLB), FITS images, tables (CSV, TSV), JSON as a tree, audio,
 // video, fonts, and HTML (sandboxed: no script) in the page. Text files are edited in place: a save refuses to
 // overwrite a file changed meanwhile, and the computer keeps a copy of what each save replaces.
-import { h, api, ago, since, size, go, toast, state, qs, rawUrl, IMAGE, PDF } from './ui.js';
+import { h, api, ago, since, size, go, toast, state, qs, rawUrl, copyText, IMAGE, PDF } from './ui.js';
 import { MESH, meshView, stop as stopMesh } from './mesh.js';
 import { pdfView, stop as stopPdf } from './pdf.js';
 import { AUDIO, FITS, FONT, HTML, JSONX, TABLE, VIDEO, fitsView, fontView, jsonView, tableView } from './viewers.js';
@@ -341,6 +341,24 @@ function listing(d) {
 const join = (dir, name) => (dir ? `${dir}/${name}` : name);
 const dirOf = (path) => path.split('/').slice(0, -1).join('/');
 
+// where an entry is on its computer, written as that computer writes paths ("Copy file path" in the right-click
+// menu), to paste in a terminal, an agent's message or an app there: its shared folder's place, then the path in it
+function pathThere(rel) {
+  const top = (roots[sel.node] || []).find((r) => r.name === sel.root)?.path;
+  if (!top) return null;
+  const sep = /^([A-Za-z]:|\\\\)/.test(top) ? '\\' : '/'; // C:\… or \\server\share: Windows
+  return rel ? top.replace(/[\\/]+$/, '') + sep + rel.split('/').join(sep) : top;
+}
+
+async function copyPaths(rels) {
+  const paths = rels.map(pathThere);
+  if (!paths.length || paths.some((p) => !p)) { toast(`Where ${sel.root} is on ${sel.node} is not known here`); return; }
+  const text = paths.join('\n');
+  if (await copyText(text)) { toast(paths.length > 1 ? `${paths.length} paths copied` : `Copied: ${text}`); return; }
+  // refused: shown to be copied by hand, several on the one line a prompt has, quoted as Windows' "Copy as path" does
+  prompt('Not copied (this browser refused it): select it and copy it', paths.length > 1 ? paths.map((p) => `"${p}"`).join(' ') : text);
+}
+
 // a file of the folder shown, on the right half: the viewer of its own page, as usable (a mesh turned, a PDF scrolled,
 // a video played); a folder is only named there (Enter or a click opens it)
 async function look(d, name) {
@@ -387,6 +405,8 @@ function menu(ev, d, e, i) {
   const many = picked.size > 1 && picked.has(e.name) ? [...picked] : null;
   const items = [];
   if (many) {
+    // in the order shown, not the order picked
+    items.push([`Copy ${many.length} paths`, () => copyPaths(d.entries.filter((x) => picked.has(x.name)).map((x) => join(d.path, x.name)))]);
     if (d.writable) items.push([`Move ${many.length} to…`, () => moveThem(d.path, many)], [`Delete ${many.length}`, () => removeThem(d.path, many)]);
     items.push(['Unselect all', () => { picking = false; picked.clear(); shown?.again(); }]);
   } else {
@@ -399,6 +419,7 @@ function menu(ev, d, e, i) {
         a.remove();
       }]);
     }
+    items.push([e.kind === 'dir' ? 'Copy folder path' : 'Copy file path', () => copyPaths([path])]);
     if (d.writable) {
       items.push(['Rename', () => renameIt(d.path, e.name)], ['Move to…', () => moveThem(d.path, [e.name])],
         ['Delete', () => removeThem(d.path, [e.name])]);
@@ -562,6 +583,7 @@ function viewer(f, redraw) {
   else if (FITS.test(name)) body = fitsView(f, raw);
   else if (IMAGE.test(name)) body = h('img', { src: raw, alt: name });
   else if (PDF.test(name)) body = navigator.pdfViewerEnabled ? h('iframe', { src: raw, title: name, class: 'pdf' }) : pdfView(f, raw);
+  else if (SLIDES.test(name)) body = slidesView(f);
   else if (AUDIO.test(name)) body = h('audio', { controls: true, preload: 'metadata', src: raw });
   else if (VIDEO.test(name)) body = h('video', { controls: true, preload: 'metadata', playsinline: true, src: raw });
   else if (FONT.test(name)) body = fontView(f, raw);
@@ -576,6 +598,24 @@ function viewer(f, redraw) {
     h('div', { class: 'viewer' }, body));
   pv.prepend(fsEdge(pv, tools));
   return pv;
+}
+
+// a presentation: no browser shows one, so the hub's computer makes it into PDF pages, shown as a PDF is. The
+// first time takes PowerPoint some seconds, said meanwhile; the pages then take the place of that line, as a PDF's
+// would be, for Full screen to fit them alike.
+const SLIDES = /\.(pptx|ppt|pptm|pps|ppsx|odp)$/i;
+
+function slidesView(f) {
+  const url = `/api/files/${encodeURIComponent(sel.node)}/preview?${qs({ root: f.root, path: f.path, v: f.mtime_ns || null })}`;
+  const wait = h('div', { class: 'empty' }, "Making the slides into pages on the hub's computer: the first time takes some seconds…");
+  api('GET', `${url}&prepare=1`).then((r) => {
+    if (!wait.isConnected) return;
+    const pages = navigator.pdfViewerEnabled ? h('iframe', { src: url, title: f.name, class: 'pdf' }) : pdfView(f, url);
+    // a deck PowerPoint would not open as it was (one saved on a Mac): repaired first, which may lose some of it
+    if (r.repaired) wait.replaceWith(h('div', { class: 'muted small' }, 'PowerPoint had to repair this file to show it: something may be missing here. Download it to see it whole.'), pages);
+    else wait.replaceWith(pages);
+  }, (e) => { wait.textContent = `Not shown: ${e.message}`; });
+  return wait;
 }
 
 // a file an agent posted as a result (the latest time): who, what, its note, and Comment, which opens your feedback

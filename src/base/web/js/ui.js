@@ -282,11 +282,29 @@ export async function shrink(file) {
   return base64(file);
 }
 
-function base64(blob) {
+export function base64(blob) {
   return new Promise((ok, no) => {
     const r = new FileReader();
-    r.onload = () => ok(String(r.result).split(',')[1]);
-    r.onerror = () => no(new Error('could not read the image'));
+    r.onload = () => ok(String(r.result).split(',')[1] || '');
+    r.onerror = () => no(new Error('could not read the file'));
     r.readAsDataURL(blob);
   });
+}
+
+// text into this device's clipboard, from a click (a menu's item): through the clipboard API, else as a selected text
+// copied (a browser, or an app's web view, without that API or refusing it); false when neither worked
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) { /* the older way */ }
+  // read-only: no phone keyboard comes up for it
+  const ta = h('textarea', { readonly: true, style: 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0' }, text);
+  document.body.append(ta);
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let done = false;
+  try { done = document.execCommand('copy'); } catch (e) { /* not copied */ }
+  ta.remove();
+  return done;
 }

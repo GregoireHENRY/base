@@ -209,6 +209,66 @@ async def test_a_big_file_streams_from_its_node_by_parts_and_ranges(env, tmp_pat
         await c.close()
 
 
+async def test_a_presentation_shows_as_pdf_pages_made_once(env, tmp_path, monkeypatch):
+    """A .pptx in Files said "too large" before: shown now, as PDF pages. The hub fetches it from
+    its node by parts, has it made into a PDF once (LibreOffice or PowerPoint, faked here), and serves that PDF,
+    again for as long as the file stays as it was; a failure or a missing converter is said, not a blank page."""
+    from base.hub import preview, server
+    from base.node.files import Files
+
+    (tmp_path / "share").mkdir()
+    deck = tmp_path / "share" / "progress.pptx"
+    deck.write_bytes(b"PK\x03\x04" + bytes(range(256)) * 300)
+    files = Files({"share": str(tmp_path / "share")})
+    made, fail, repair = [], [], []
+
+    async def call(node, method, timeout=30, **params):
+        if method == "fs.read":
+            return files.read(params["root"], params["path"])
+        return files.raw(params["root"], params["path"], params.get("offset"), params.get("length"))
+
+    async def convert(src, out):
+        made.append(src.read_bytes())
+        if fail:
+            raise RuntimeError(fail[0])
+        out.write_bytes(b"%PDF-1.4 pages of " + src.name.encode())
+        return bool(repair)  # PowerPoint had to repair it first
+
+    monkeypatch.setattr(preview, "convert", convert)
+    monkeypatch.setattr(preview, "converter", lambda: "PowerPoint")
+    monkeypatch.setattr(server, "RAW_PART", 20_000)
+    app = create_app(dev=True)
+    app["nodes"].call = call
+    app["nodes"].snapshots["home"] = {"features": ["fs.raw.range"]}
+    c = await client(app)
+    url = "/api/files/home/preview?root=share&path=progress.pptx"
+    try:
+        r = await c.get(url + "&prepare=1")
+        assert r.status == 200 and (await r.json()) == {"ready": True, "by": "PowerPoint", "repaired": False}
+        assert made == [deck.read_bytes()]  # whole, from parts of 20,000 bytes
+        r = await c.get(url)
+        assert r.status == 200 and r.headers["Content-Type"] == "application/pdf"
+        assert (await r.read()).startswith(b"%PDF-1.4 pages of ") and len(made) == 1  # kept: not made again
+        assert not [p for p in preview.folder().iterdir() if p.suffix == ".pptx"]  # the copy fetched is gone
+        deck.write_bytes(b"PK\x03\x04 changed")
+        await c.get(url + "&prepare=1")
+        assert len(made) == 2  # the file changed: made again
+        deck.write_bytes(b"PK\x03\x04 one PowerPoint repairs")
+        repair.append(True)
+        assert (await (await c.get(url + "&prepare=1")).json())["repaired"] is True
+        assert (await (await c.get(url + "&prepare=1")).json())["repaired"] is True and len(made) == 3  # kept, said
+        deck.write_bytes(b"PK\x03\x04 changed again")
+        fail.append("PowerPoint could not make it into pages: it is damaged")
+        r = await c.get(url + "&prepare=1")
+        assert r.status == 422 and "damaged" in (await r.json())["error"]["message"]
+        monkeypatch.setattr(preview, "converter", lambda: None)
+        r = await c.get(url + "&prepare=1")
+        assert r.status == 501 and "neither LibreOffice nor PowerPoint" in (await r.json())["error"]["message"]
+        assert (await c.get("/api/files/home/preview?root=share&path=notes.txt")).status == 400
+    finally:
+        await c.close()
+
+
 def test_a_part_goes_through_the_same_checks(tmp_path):
     from base.node.files import CHUNK_MAX, Files, FsError
 
@@ -333,6 +393,45 @@ async def test_no_answer_of_the_api_goes_into_a_shared_cache(env, tmp_path):
             assert (await c.get(url)).headers["Cache-Control"] == "no-store", url
         r = await c.get("/api/files/home/raw?root=share&path=a.png")
         assert r.status == 200 and r.headers["Cache-Control"].startswith("private")
+    finally:
+        await c.close()
+
+
+async def test_a_file_goes_with_a_message_in_pieces_to_its_computer(env):
+    """A PDF in a reply, not only images. Each piece goes to the node's sessions.attach as the page sends
+    it; a computer on an older base, without it, is told apart before anything is sent."""
+    import base64
+
+    from base.node.client import Node
+
+    node = Node({"node": {"name": "home", "hub": "ws://127.0.0.1:1/node"}, "roots": {"t": str(env)}})
+    asked = []
+
+    async def call(name, method, timeout=30, **params):
+        asked.append(name)
+        return getattr(node, method.split(".")[1])(**params)
+
+    app = create_app(dev=True)
+    app["nodes"].call = call
+    app["nodes"].snapshots["home"] = {"features": ["sessions.image", "sessions.attach"]}
+    app["nodes"].snapshots["work"] = {"features": ["sessions.image"]}
+    c = await client(app)
+    try:
+        h = {"X-Base": "1"}
+        pdf = b"%PDF-1.4\n" + b"x" * 100
+        piece = lambda raw, **k: {"name": "my notes.pdf", "data": base64.b64encode(raw).decode(), **k}  # noqa: E731
+        r = await c.post("/api/agents/home/attach", json=piece(pdf[:40], offset=0, last=False), headers=h)
+        assert r.status == 200, await r.text()
+        part = (await r.json())["part"]
+        r = await c.post("/api/agents/home/attach", json=piece(pdf[40:], offset=40, last=True, part=part), headers=h)
+        path = (await r.json())["path"]
+        assert path.endswith("my_notes.pdf") and open(path, "rb").read() == pdf
+        assert [e["body"] for e in app["db"].events(kinds=("file",))] == [path]
+        r = await c.post("/api/agents/work/attach", json=piece(pdf), headers=h)
+        assert r.status == 409 and (await r.json())["error"]["code"] == "unknown"
+        r = await c.post("/api/agents/home/attach", json=piece(pdf, offset="0"), headers=h)
+        assert r.status == 400
+        assert asked == ["home", "home"]  # neither the older computer nor a bad piece reached a node
     finally:
         await c.close()
 
@@ -714,6 +813,109 @@ async def test_a_task_s_comments_know_where_they_were_said(env):
         await c.close()
 
 
+async def test_a_step_left_for_the_user_is_done_not_answered(env):
+    """A step only the user can take sat in Needs you with Answer and Comment, as a question would. A task its agent
+    puts in input itself is a step for the user (asked false), done from base and typed nowhere unless they add a
+    note; a question asked through base is still answered, and once answered and put back in input by its agent, it
+    is a step again."""
+    told = []
+
+    async def call(name, method, timeout=30, **params):
+        if method == "sessions.prompt":
+            told.append(params["text"])
+        return {}
+
+    app = create_app(dev=True)
+    token = auth.new_token()
+    app["db"].run("INSERT INTO nodes (name, token, created) VALUES ('work', ?, 0)", auth.digest(token))
+    app["nodes"].call = call
+    app["nodes"].online = lambda name: True
+    app["nodes"].snapshots["work"] = {"sessions": [{"id": "s2", "name": "work-sim", "pane": "w6:pT",
+                                                    "status": "idle", "cwd": "/Users/alex/projects/sim"}]}
+    c = await client(app)
+    h, node = {"X-Base": "1"}, {"Authorization": f"Bearer {token}"}
+    me = {"agent": "work-sim", "session": "s2", "cwd": "/Users/alex/projects/sim"}
+
+    async def needs_you():
+        return {i["task"]["id"]: i["task"]["asked"] for i in (await (await c.get("/api/overview")).json())["inbox"]
+                if i["kind"] == "task_input"}
+
+    try:
+        step = (await (await c.post("/api/agent/task_add", headers=node,
+                                    json=me | {"title": "Renew your key on the site", "status": "input"})).json())["id"]
+        asked = (await (await c.post("/api/agent/ask", headers=node, json=me | {"question": "Which mesh first?"})).json())
+        question = asked["task"]
+        assert await needs_you() == {step: False, question: True}
+        assert (await (await c.get(f"/api/tasks/{step}")).json())["asked"] is False
+        # done alone: to Done, and typed into no session
+        r = await (await c.post(f"/api/tasks/{step}/comments", json={"kind": "done", "body": ""}, headers=h)).json()
+        assert r["task"]["status"] == "done" and r["sent"] is None and told == []
+        # the question answered, then put back in input by its agent: a step now
+        await c.post(f"/api/tasks/{question}/comments", json={"kind": "answer", "body": "the big one"}, headers=h)
+        assert told == [f'[base] The user\'s answer on task #{question} "Which mesh first?": the big one']
+        await c.post("/api/agent/task_update", headers=node, json=me | {"id": question, "status": "input"})
+        assert await needs_you() == {question: False}
+        # done with a note: the note goes to its agent
+        r = await (await c.post(f"/api/tasks/{question}/comments", json={"kind": "done", "body": "set them all"},
+                                headers=h)).json()
+        assert r["task"]["status"] == "done" and r["sent"] == "work/work-sim"
+        assert told[-1] == f'[base] The user marked task #{question} "Which mesh first?" done: set them all'
+        # an empty answer or comment is still refused
+        assert (await c.post(f"/api/tasks/{question}/comments", json={"kind": "answer", "body": " "}, headers=h)).status == 400
+    finally:
+        await c.close()
+
+
+async def test_a_task_to_review_shows_what_its_agent_did(env):
+    """A task to review sat in the inbox with its plan above Approve: did Approve accept the plan, or the work? A task
+    to review shows what its agent said since handing it over (the latest), its plan only when it said nothing
+    since; approved, it goes to Done and nothing is typed anywhere."""
+    told = []
+
+    async def call(name, method, timeout=30, **params):
+        if method == "sessions.prompt":
+            told.append(params["text"])
+        return {}
+
+    app = create_app(dev=True)
+    token = auth.new_token()
+    app["db"].run("INSERT INTO nodes (name, token, created) VALUES ('work', ?, 0)", auth.digest(token))
+    app["nodes"].call = call
+    app["nodes"].online = lambda name: True
+    app["nodes"].snapshots["work"] = {"sessions": [{"id": "s2", "name": "work-sim", "pane": "w6:pT",
+                                                    "status": "idle", "cwd": "/Users/alex/projects/sim"}]}
+    c = await client(app)
+    h, node = {"X-Base": "1"}, {"Authorization": f"Bearer {token}"}
+    me = {"agent": "work-sim", "session": "s2", "cwd": "/Users/alex/projects/sim"}
+
+    async def to_review():
+        return {i["task"]["id"]: i["text"] for i in (await (await c.get("/api/overview")).json())["inbox"]
+                if i["kind"] == "task_review"}
+
+    async def update(tid, **d):
+        assert (await c.post("/api/agent/task_update", headers=node, json=me | {"id": tid} | d)).status == 200
+
+    try:
+        job = (await (await c.post("/api/agent/task_add", headers=node, json=me | {
+            "title": "Step 6: smoothing", "body": "Each cell averaged with its neighbours.", "status": "doing"})).json())["id"]
+        await update(job, note="CPU side first.")
+        # handed over without a word: its plan, not what was said of the work in progress
+        await update(job, status="review")
+        assert await to_review() == {job: "Each cell averaged with its neighbours."}
+        # back in progress, then handed over with its report in the same call, then a word more: the latest since
+        await update(job, status="doing")
+        await update(job, status="review", note="Done, commit 1a2b3c4.")
+        assert await to_review() == {job: "Done, commit 1a2b3c4."}
+        await update(job, note="Pushed.")
+        assert await to_review() == {job: "Pushed."}
+        # approved: to Done, typed into no session
+        r = await (await c.post(f"/api/tasks/{job}/comments", json={"kind": "approve", "body": ""}, headers=h)).json()
+        assert r["task"]["status"] == "done" and r["sent"] is None and told == []
+        assert await to_review() == {}
+    finally:
+        await c.close()
+
+
 async def test_linked_tasks_keep_their_agents_informed(env):
     """Related tasks notify each other of how both evolve. Linked
     on the board, each task's agent is told of the other (once when one session holds both); what an agent then does
@@ -790,5 +992,70 @@ async def test_linked_tasks_keep_their_agents_informed(env):
         assert r["task"]["related"] == []
         await c.delete(f"/api/tasks/{one}", headers=h)
         assert {t["id"]: t["related"] for t in (await (await c.get("/api/tasks")).json())["tasks"]}[two] == []
+    finally:
+        await c.close()
+
+
+async def test_a_task_links_its_notes_and_results(env):
+    """A task's text and comments link the pages and files they name, and its results show with their
+    page or their file in Files; a computer that stopped sharing its files gives no Files link."""
+    app = create_app(dev=True)
+    token = auth.new_token()
+    app["db"].run("INSERT INTO nodes (name, token, created) VALUES ('work', ?, 0)", auth.digest(token))
+    app["nodes"].snapshots["work"] = {"home": "/Users/alex", "roots": [{"name": "home", "path": "/Users/alex"}]}
+    c = await client(app)
+    node = {"Authorization": f"Bearer {token}"}
+    me = {"agent": "work-sim", "cwd": "/Users/alex/projects/sim"}
+    try:
+        tid = (await (await c.post("/api/agent/task_add", headers=node, json=me | {
+            "title": "Meeting", "body": "Note: `~/projects/sim/notes/README.md`, deck https://claude.ai/artifact/abc"})).json())["id"]
+        await c.post("/api/agent/result", headers=node, json=me | {"task": tid, "title": "Slides", "url": "https://claude.ai/artifact/abc"})
+        await c.post("/api/agent/result", headers=node, json=me | {"task": tid, "title": "Plot", "path": "out/map.png"})
+        t = await (await c.get(f"/api/tasks/{tid}", headers={"X-Base": "1"})).json()
+        assert 'href="#files/work/home/projects/sim/notes/README.md"' in t["html"]
+        assert '<a href="https://claude.ai/artifact/abc"' in t["html"]
+        assert {(r["title"], r["url"], r["root"], r["rel"]) for r in t["results"]} == {
+            ("Slides", "https://claude.ai/artifact/abc", None, None), ("Plot", None, "home", "projects/sim/out/map.png")}
+        plot = next(x for x in t["comments"] if "Plot" in x["body"])
+        assert 'href="#files/work/home/projects/sim/out/map.png"' in plot["html"]
+        app["db"].set("share:work", "0")
+        t = await (await c.get(f"/api/tasks/{tid}", headers={"X-Base": "1"})).json()
+        assert "#files/" not in t["html"] and all(r["root"] is None for r in t["results"])
+    finally:
+        await c.close()
+
+
+async def test_a_transcript_links_the_files_its_agent_names(env):
+    """In the Agents tab, the files and folders a reply names open in Files, the
+    paths it writes from its folder too; in words sent to it, whole paths only; none once its computer stops sharing
+    its files, nor any outside the folders it shares."""
+    text = ("Detections: [pipeline_detections.csv](/Users/alex/projects/x/out/share/pipeline_detections.csv), the day in `out/day/`,"
+            " the plot [map](out/map.png), the code `src/a.py:42`, [up](../../../etc/passwd)")
+
+    async def call(name, method, timeout=30, **params):
+        return {"turns": [{"i": 0, "at": "", "end": "", "ms": 1, "final": text, "steps": 0, "last": None,
+                           "prompt": {"kind": "peer",
+                                      "text": "see [mine](out/map.png) and /Users/alex/projects/x/out/map.png"},
+                           "items": [{"t": "text", "text": text}]}],
+                "start": 0, "total": 1, "title": "", "name": "", "cwd": "/Users/alex/projects/x", "last_at": "", "size": 1}
+
+    app = create_app(dev=True)
+    app["nodes"].call = call
+    app["nodes"].snapshots["work"] = {"home": "/Users/alex", "roots": [{"name": "home", "path": "/Users/alex"}]}
+    c = await client(app)
+    at = "#files/work/home/projects/x/"
+    try:
+        turn = (await (await c.get("/api/agents/work/s1/transcript")).json())["turns"][0]
+        for html in (turn["final_html"], turn["items"][0]["html"]):
+            assert f'<a href="{at}out/share/pipeline_detections.csv">pipeline_detections.csv</a>' in html
+            assert f'<a href="{at}out/day"><code>out/day/</code></a>' in html
+            assert f'<a href="{at}out/map.png">map</a>' in html
+            assert f'<a href="{at}src/a.py"><code>src/a.py:42</code></a>' in html
+            assert html.count("<a ") == 4 and ", up</p>" in html
+        said = turn["prompt"]["html"]
+        assert "see mine and " in said and said.count("<a ") == 1 and f'href="{at}out/map.png"' in said
+        app["db"].set("share:work", "0")
+        turn = (await (await c.get("/api/agents/work/s1/transcript")).json())["turns"][0]
+        assert "<a " not in turn["final_html"] and "pipeline_detections.csv, the day" in turn["final_html"]
     finally:
         await c.close()

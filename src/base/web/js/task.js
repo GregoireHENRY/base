@@ -52,7 +52,8 @@ export function newTask(project, changed, parent) {
 
 function shell(content, bar) {
   close();
-  overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay) close(); } },
+  // a link into the site (a file in Files) opens its page: the panel would hide it
+  overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay || e.target.closest('a[href^="#"]')) close(); } },
     h('div', { class: 'drawer' }, h('div', { class: 'bar' }, h('button', { onclick: close }, '✕ Close'), bar || null), content));
   document.body.append(overlay);
   document.addEventListener('keydown', escClose);
@@ -124,6 +125,23 @@ function commentsOf(t) {
       } : null },
       h('div', { class: 'muted small' }, `${c.actor} · ${when(c.at)}${c.sent ? ` · sent to ${c.sent}` : ''}${where ? ' · in its chat ↗' : ''}`),
       h('div', { class: 'md', html: c.html }));
+  });
+}
+
+// its results, each a link to its page or its file in Files (else nothing on a task to click to reach the notes or
+// the slides its agent made)
+function resultsOf(t) {
+  return (t.results || []).map((r) => {
+    const file = r.node && r.root && r.rel != null
+      ? '#' + ['files', r.node, r.root, ...r.rel.split('/').filter(Boolean)].map(encodeURIComponent).join('/') : null;
+    const links = [
+      /^https?:\/\//i.test(r.url || '') ? h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ↗') : null,
+      file ? h('a', { href: file }, 'In Files') : null,
+    ].filter(Boolean);
+    return h('div', { class: 'report' },
+      h('div', { class: 'muted small' }, `${r.agent} · ${when(r.at)}`),
+      h('div', {}, h('strong', {}, r.title), links.length ? ' · ' : null, ...links.flatMap((a, i) => (i ? [' · ', a] : [a]))),
+      !links.length && r.path ? h('div', { class: 'muted small' }, r.path) : null);
   });
 }
 
@@ -199,16 +217,32 @@ function draw(t) {
     pick.focus();
   } }, '+ Link a related task');
 
-  const ta = h('textarea', { rows: 3, placeholder: t.status === 'input' ? 'Your answer' : 'A comment' });
+  // Needs you holds questions asked through base, answered into the agent's session, and steps only you can take,
+  // put there by their agent: those are done, not answered (Answer and Comment read alike for a step, and Comment
+  // kept it here)
+  const step = t.status === 'input' && t.asked === false;
+  const ta = h('textarea', { rows: 3, placeholder: step ? 'A note, if you like' : t.status === 'input' ? 'Your answer' : 'A comment' });
   const acts = [];
-  if (t.status === 'input') acts.push(h('button', { class: 'primary', onclick: () => ta.value.trim() && send(t, 'answer', ta.value) }, t.agent ? `Answer ${t.agent}` : 'Answer'));
+  if (step) {
+    acts.push(h('button', { class: 'primary', title: t.agent ? `To Done; a note written here goes to ${t.agent}` : 'To Done',
+      onclick: () => send(t, 'done', ta.value) }, 'Done'));
+  } else if (t.status === 'input') {
+    acts.push(h('button', { class: 'primary', title: `Typed into ${t.agent || 'its agent'}'s session`,
+      onclick: () => ta.value.trim() && send(t, 'answer', ta.value) }, t.agent ? `Answer ${t.agent}` : 'Answer'));
+  }
   if (t.status === 'review') {
     acts.push(h('button', { class: 'primary', onclick: () => send(t, 'approve', ta.value) }, 'Approve: done'));
     acts.push(h('button', { onclick: () => ta.value.trim() ? send(t, 'changes', ta.value) : toast('Say what to change') }, 'Ask for changes'));
   }
-  acts.push(h('button', { onclick: () => ta.value.trim() && send(t, 'comment', ta.value) }, 'Comment'));
-  if (t.agent && t.status !== 'input') acts.push(h('button', { onclick: () => ta.value.trim() && send(t, 'comment-send', ta.value) }, `Comment and send to ${t.agent}`));
+  acts.push(h('button', { title: 'Kept on this task, sent to no one', onclick: () => ta.value.trim() && send(t, 'comment', ta.value) }, 'Comment only'));
+  if (t.agent && (t.status !== 'input' || step)) acts.push(h('button', { onclick: () => ta.value.trim() && send(t, 'comment-send', ta.value) }, `Comment and send to ${t.agent}`));
   sendOnEnter(ta, () => acts[0].click());
+  // and what each verdict on work handed over as finished does (Approve could read as approving the plan)
+  const why = step ? h('div', { class: 'muted small' }, `${t.agent || 'An agent'} left you a step to take, not a question: do it, then press Done.`)
+    : t.status === 'review' && t.agent ? h('div', { class: 'muted small' }, `${t.agent} handed it over as finished. `
+      + `Approve it if it is right: it goes to Done, and ${t.agent} is not told. If not, write what to change and press `
+      + `Ask for changes: ${t.agent} gets it, and the task goes back to In progress.`)
+    : null;
 
   const comments = commentsOf(t);
   const history = historyOf(t, L);
@@ -222,7 +256,8 @@ function draw(t) {
     h('h2', {}, `Subtasks (${t.subtasks.length})`), subs,
     h('button', { onclick: () => newTask(t.project, onChange, t.id) }, '+ Subtask'),
     h('h2', {}, `Related (${(t.related || []).length})`), related, linkIt,
+    (t.results || []).length ? [h('h2', {}, `Results (${t.results.length})`), ...resultsOf(t)] : null,
     h('h2', {}, `Comments (${t.comments.length})`), ...comments,
-    h('div', { class: 'form' }, ta, h('div', { class: 'actions' }, acts)),
+    h('div', { class: 'form' }, why, ta, h('div', { class: 'actions' }, acts)),
     h('h2', {}, 'History'), ...history), h('span', {}, seg, del));
 }

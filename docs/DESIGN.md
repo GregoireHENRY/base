@@ -109,6 +109,7 @@ base can read and edit files, type into agents that run commands, and open shell
 ```
 src/base/hub/server.py       the site's API and pages; the guard (who may do what)
 src/base/hub/{db,auth,nodes,projects,render}.py
+src/base/hub/preview.py      presentations made into PDF pages (LibreOffice, or PowerPoint on Windows)
 src/base/node/client.py      the node: connection to the hub, what it answers, its snapshots
 src/base/node/sessions.py    live sessions (registry + herdr), replies, screen, keys
 src/base/node/transcript.py  transcripts read as turns, incrementally

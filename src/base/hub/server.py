@@ -8,6 +8,9 @@ import base64
 import hashlib
 import json
 import logging
+import ntpath
+import os
+import posixpath
 import re
 import secrets
 import time
@@ -20,7 +23,7 @@ from aiohttp import web
 
 from .. import __version__
 from ..config import config_dir, load, state_dir
-from . import auth
+from . import auth, preview
 from . import projects as proj
 from .db import DB, LABELS, STATUSES
 from .nodes import NodeError, Nodes
@@ -380,8 +383,13 @@ def inbox(app: web.Application) -> list[dict]:
         elif s["status"] == "done":
             items.append(base | {"kind": "agent_done", "key": f"done:{s['node']}:{s['id']}:{s.get('last_at', '')}"})
     for t in db.all("SELECT * FROM tasks WHERE status IN ('input', 'review') ORDER BY updated DESC"):
+        if t["status"] == "input":
+            t["asked"] = asked(db, t)
+        # a task to review shows what its agent says it did, not what it set out to do (its plan, shown above
+        # Approve, read as a plan to approve)
+        said = reported(db, t) if t["status"] == "review" else ""
         items.append({"kind": f"task_{t['status']}", "at": t["updated"], "project": t["project"], "task": t,
-                      "name": t["agent"], "node": t["node"], "text": t["body"] or t["title"]})
+                      "name": t["agent"], "node": t["node"], "text": said or t["body"] or t["title"]})
     for r in db.reports():
         if r["blocked"]:
             items.append({"kind": "blocked", "at": r["at"], "project": r["project"], "name": r["agent"],
@@ -489,14 +497,91 @@ async def events(request: web.Request) -> web.Response:
 
 # tasks
 
-def task_view(db: DB, t: dict) -> dict:
+def files_href(nodes: Nodes | None, prefer: list[str | None], path: str, cwd: str | None = None) -> str | None:
+    """Files' link to a path written in a task, a comment or a transcript, when it lies in a folder a computer shares:
+    that of the task's or comment's computer first (a ~ is its home), then the others. A relative path is read from
+    cwd, the folder of the session that wrote it, on its computer (prefer's first); without one, no link."""
+    if nodes is None:
+        return None
+    names = [n for n in prefer if n]
+    if path.startswith("~") and path != "~" and path[1] not in "/\\":
+        return None  # ~someone: another account's home
+    if not (path.startswith(("/", "~")) or proj.windows(path)):
+        if not cwd or not names:
+            return None
+        path, names = proj.absolute(path, cwd), names[:1]
+    else:
+        names += sorted(nodes.snapshots)
+    for name in dict.fromkeys(names):
+        snap = nodes.snapshots.get(name) or {}
+        if not nodes.sharing(name):
+            continue
+        p = path
+        if p.startswith("~"):
+            if not snap.get("home"):
+                continue
+            p = proj.absolute(p[2:], snap["home"]) if len(p) > 1 else snap["home"]
+        where = locate(snap, (ntpath if proj.windows(p) else posixpath).normpath(p))  # out/../x is x, inside or not
+        if where:
+            parts = ["files", name, where[0], *[x for x in where[1].split("/") if x]]
+            return "#" + "/".join(quote(x, safe="") for x in parts)
+    return None
+
+
+def task_view(db: DB, t: dict, nodes: Nodes | None = None) -> dict:
     t = dict(t)
-    t["html"] = markdown(t["body"])
+    files = lambda *on: (lambda p: files_href(nodes, [*on, t.get("node")], p))  # noqa: E731
+    t["html"] = markdown(t["body"], files=files())
     t["subtasks"] = db.all("SELECT * FROM tasks WHERE parent = ? ORDER BY rank, id", t["id"])
-    t["comments"] = [c | {"html": markdown(c["body"])} for c in db.comments(f"task:{t['id']}")]
+    t["comments"] = [c | {"html": markdown(c["body"], files=files((c.get("session") or "").split("/")[0]))}
+                     for c in db.comments(f"task:{t['id']}")]
+    # its results, each with its page or file to open (else nothing on a task to click to reach them)
+    t["results"] = []
+    for e in db.events(task=t["id"], kinds=("result",), limit=50):
+        r = result_view(db, e, nodes)
+        if r.get("node") and r.get("root") and nodes is not None and not nodes.sharing(r["node"]):
+            r["root"] = None
+        t["results"].append(r)
     t["events"] = db.events(task=t["id"], limit=50)
     t["related"] = related_view(db, t["id"])
+    t["asked"] = asked(db, t)
     return t
+
+
+def asked(db: DB, t: dict) -> bool:
+    """Whether a task in Needs you waits on a question asked through base (ask_user), not on a step only the user
+    can take that its agent put there itself: those are done, not answered (a step shown with Answer and Comment
+    reads as a question, and Comment as Done). Asked: the last question on it came
+    after it last moved to input, in the events' order (their ids: two of them can share a time on Windows). A task
+    with no history at all counts as asked, as every one did before."""
+    if t["status"] != "input":
+        return False
+    entered = ask = 0
+    for e in db.all("SELECT id, kind, data FROM events WHERE task = ? AND kind IN ('task_add', 'task_status', 'ask')",
+                    t["id"]):
+        if e["kind"] == "ask":
+            ask = max(ask, e["id"])
+        else:
+            d = json.loads(e["data"]) if e["data"] else {}
+            if d.get("to", d.get("status")) == "input":  # task_status has from/to, task_add its first status
+                entered = max(entered, e["id"])
+    return ask >= entered
+
+
+def reported(db: DB, t: dict) -> str:
+    """What was said of a task since it was last handed over for review: the note its agent leaves with the move
+    ("Done, commit ...: what was checked", written in the same call), the latest if more came. Notes from before
+    the move were said of work still in progress: none since, and it is empty. In the events' order, as asked()."""
+    said = ""
+    for e in db.all("SELECT kind, body, data FROM events WHERE task = ? AND kind IN ('task_add', 'task_status', 'note') "
+                    "ORDER BY id", t["id"]):
+        if e["kind"] == "note":
+            said = e["body"]
+            continue
+        d = json.loads(e["data"]) if e["data"] else {}
+        if d.get("to", d.get("status")) == "review":  # task_status has from/to, task_add its first status
+            said = ""
+    return said
 
 
 def related_view(db: DB, tid: int) -> list[dict]:
@@ -602,7 +687,7 @@ async def task_link(request: web.Request) -> web.Response:
     for x, y in ((t, other), (other, t)):
         db.event("you", "task_link", f"linked to #{y['id']}", x["project"], x["id"], {"other": y["id"]})
     told, missed = await tell_link(app, t, other)
-    return ok({"task": task_view(db, t), "told": told, "warning": "; ".join(missed) or None})
+    return ok({"task": task_view(db, t, request.app["nodes"]), "told": told, "warning": "; ".join(missed) or None})
 
 
 async def task_unlink(request: web.Request) -> web.Response:
@@ -613,7 +698,7 @@ async def task_unlink(request: web.Request) -> web.Response:
         raise KeyError("task")
     if db.unlink_tasks(t["id"], other):
         db.event("you", "task_unlink", f"unlinked from #{other}", t["project"], t["id"], {"other": other})
-    return ok({"task": task_view(db, t)})
+    return ok({"task": task_view(db, t, request.app["nodes"])})
 
 
 async def task_add(request: web.Request) -> web.Response:
@@ -636,7 +721,7 @@ async def task_get(request: web.Request) -> web.Response:
         if gone is None:
             raise KeyError("task")
         return ok(gone)
-    return ok(task_view(db, t))
+    return ok(task_view(db, t, request.app["nodes"]))
 
 
 def deleted_task(db: DB, tid: int) -> dict | None:
@@ -673,7 +758,7 @@ async def task_patch(request: web.Request) -> web.Response:
     d = await body(request)
     t = db.update_task(int(request.match_info["id"]), actor(request),
                        **{k: d.get(k) for k in ("title", "body", "status", "project", "agent", "node", "rank")})
-    return ok(task_view(db, t))
+    return ok(task_view(db, t, request.app["nodes"]))
 
 
 async def task_delete(request: web.Request) -> web.Response:
@@ -720,11 +805,12 @@ def result_event(db: DB, eid: int) -> dict:
     return e
 
 
-def result_view(db: DB, e: dict) -> dict:
+def result_view(db: DB, e: dict, nodes: Nodes | None = None) -> dict:
     d = e["data"] or {}
+    files = lambda p: files_href(nodes, [d.get("node")], p)  # noqa: E731
     return {"id": e["id"], "at": e["at"], "title": e["body"], "agent": e["actor"], "project": e["project"],
             "task": e["task"], **{k: d.get(k) for k in ("node", "root", "rel", "path", "url", "note")},
-            "comments": [c | {"html": markdown(c["body"])} for c in db.comments(f"result:{e['id']}")]}
+            "comments": [c | {"html": markdown(c["body"], files=files)} for c in db.comments(f"result:{e['id']}")]}
 
 
 def results_for(app: web.Application, node: str, root: str, path: str) -> list[dict]:
@@ -741,7 +827,7 @@ def results_for(app: web.Application, node: str, root: str, path: str) -> list[d
             continue
         if (d.get("root") == root and d.get("rel") == path) or (base and d.get("path")
                                                                 and proj.same(d["path"], f"{base}/{path}")):
-            out.append(result_view(db, e))
+            out.append(result_view(db, e, app["nodes"]))
     return out
 
 
@@ -782,12 +868,13 @@ def same_result(a: dict, b: dict) -> bool:
     return bool(stem(a["body"])) and stem(a["body"]) == stem(b["body"])
 
 
-def thread_view(db: DB, chain: list[dict]) -> list[dict]:
+def thread_view(db: DB, chain: list[dict], nodes: Nodes | None = None) -> list[dict]:
     """A thread in time order: each result, the user's words on it, the agent's answers; an answer once, when two
     messages went into one turn of its (one of them sent twice)."""
     items, said = [], set()
     for x in chain:
         d = x["data"] or {}
+        files = lambda p, on=d.get("node"): files_href(nodes, [on], p)  # noqa: E731
         items.append({"t": "result", "id": x["id"], "at": x["at"], "title": x["body"], "agent": x["actor"],
                       **{k: d.get(k) for k in ("node", "root", "rel", "path", "url", "note", "session")}})
         cs = db.comments(f"result:{x['id']}")
@@ -797,7 +884,7 @@ def thread_view(db: DB, chain: list[dict]) -> list[dict]:
                 if c["body"] in said:
                     continue
                 said.add(c["body"])
-            items.append(c | {"t": "answer" if c["reply_to"] else "comment", "html": markdown(c["body"]),
+            items.append(c | {"t": "answer" if c["reply_to"] else "comment", "html": markdown(c["body"], files=files),
                               "answered": c["id"] in answered})
     items.sort(key=lambda i: i["at"])
     return items
@@ -844,7 +931,7 @@ async def result_get(request: web.Request) -> web.Response:
     e = result_event(db, int(request.match_info["id"]))
     chain = thread_of(db, e)
     await fetch_answers(app, chain)
-    return ok(result_view(db, e) | {"thread": thread_view(db, chain)})
+    return ok(result_view(db, e, app["nodes"]) | {"thread": thread_view(db, chain, app["nodes"])})
 
 
 async def result_comment(request: web.Request) -> web.Response:
@@ -870,38 +957,42 @@ async def result_comment(request: web.Request) -> web.Response:
     db.event("you", "comment", text[:300], e["project"], e["task"], {"sent": sent, "result": e["id"]})
     if sent:
         db.mark_seen(f"result:{e['id']}")
-    return ok({"result": result_view(db, e) | {"thread": thread_view(db, thread_of(db, e))}, "sent": sent,
+    return ok({"result": result_view(db, e, app["nodes"]) | {"thread": thread_view(db, thread_of(db, e), app["nodes"])},
+               "sent": sent,
                "warning": warning})
 
 
 async def task_comment(request: web.Request) -> web.Response:
-    """A comment, an answer (to a task that needs the user) or a review verdict; sent to the task's agent if asked."""
+    """A comment, an answer (to a question that needs the user), a step of theirs done, or a review verdict; sent to
+    the task's agent if asked. A step done goes to its agent only with a note: done alone, nothing is typed anywhere."""
     app, db = request.app, request.app["db"]
     t = db.task(int(request.match_info["id"]))
     if t is None:
         raise KeyError("task")
     d = await body(request)
     text = str(d.get("body", "")).strip()
-    kind = d.get("kind") or "comment"  # comment, comment-send, answer, approve, changes
+    kind = d.get("kind") or "comment"  # comment, comment-send, answer, done, approve, changes
     if kind == "comment-send":
         kind, d["send"] = "comment", True
-    status = {"answer": "doing", "approve": "done", "changes": "doing"}.get(kind)
-    if not text and kind != "approve":
+    status = {"answer": "doing", "done": "done", "approve": "done", "changes": "doing"}.get(kind)
+    if not text and kind not in ("approve", "done"):
         raise ValueError("empty")
     sent, warning, link = None, None, None
     if text:
         head = {"answer": "The user's answer", "changes": "The user reviewed it and asks for changes",
                 "comment": "The user's comment"}.get(kind, "The user")
-        if d.get("send") or kind in ("answer", "changes"):
+        say = (f"[base] The user marked task #{t['id']} \"{t['title']}\" done: {text}" if kind == "done"
+               else f"[base] {head} on task #{t['id']} \"{t['title']}\": {text}")
+        if d.get("send") or kind in ("answer", "changes") or (kind == "done" and t.get("agent")):
             try:
-                sent, link = await tell(app, t, f"[base] {head} on task #{t['id']} \"{t['title']}\": {text}")
+                sent, link = await tell(app, t, say)
             except NodeError as e:
                 warning = str(e)
         db.comment(f"task:{t['id']}", "you", text, sent, session=link)
         db.event("you", kind, text[:300], t["project"], t["id"], {"sent": sent})
     if status:
         t = db.update_task(t["id"], "you", status=status)
-    return ok({"task": task_view(db, t), "sent": sent, "warning": warning})
+    return ok({"task": task_view(db, t, request.app["nodes"]), "sent": sent, "warning": warning})
 
 
 # agents
@@ -912,16 +1003,22 @@ async def transcript(request: web.Request) -> web.Response:
     v = await request.app["nodes"].call(m["node"], "sessions.transcript", timeout=240, session=m["sid"],
                                         mode=q.get("mode", "results"), before=int(before) if before else None,
                                         limit=min(int(q.get("limit", 20)), 200), sub=q.get("sub") or None)
+    # the files it names open in Files (its replies' file and folder names to click), the paths it writes relative
+    # to its folder too; in words sent to it (yours, another session's), whole paths only
+    nodes, node, cwd = request.app["nodes"], m["node"], v.get("cwd") or ""
+    own = lambda p: files_href(nodes, [node], p, cwd)  # noqa: E731
+    sent = lambda p: files_href(nodes, [node], p)  # noqa: E731
     for t in v["turns"]:
-        t["final_html"] = markdown(t["final"]) if t["final"] else ""
+        t["final_html"] = markdown(t["final"], files=own) if t["final"] else ""
         p = t.get("prompt") or {}
         if p.get("kind") in ("user", "peer", "notification", "task") and p.get("text"):
-            p["html"] = markdown(p["text"], breaks=True)  # the user's words in Markdown too (their `code` showed as is)
+            # the user's words in Markdown too (their `code` showed as is)
+            p["html"] = markdown(p["text"], breaks=True, files=sent)
         for it in t["items"]:
             if it["t"] in ("text", "recap", "summary"):
-                it["html"] = markdown(it["text"])
+                it["html"] = markdown(it["text"], files=own)
             elif it["t"] in ("user", "peer"):
-                it["html"] = markdown(it["text"], breaks=True)
+                it["html"] = markdown(it["text"], breaks=True, files=sent)
     return ok(v)
 
 
@@ -937,6 +1034,25 @@ async def agent_image(request: web.Request) -> web.Response:
     node = request.match_info["node"]
     r = await request.app["nodes"].call(node, "sessions.image", timeout=60, data=str((await body(request)).get("data", "")))
     request.app["db"].event("you", "image", r.get("path", ""), data={"node": node})
+    return ok(r)
+
+
+async def agent_attach(request: web.Request) -> web.Response:
+    """Any file for a message (a PDF, a deck, a table), kept on the session's computer under its own name: the message
+    names it by its path there. In pieces, a request being at most 16 MB: the node's answer to one names the file
+    (part) for the next, the last one's gives its path."""
+    node = request.match_info["node"]
+    if "sessions.attach" not in ((request.app["nodes"].snapshots.get(node) or {}).get("features") or []):
+        return fail(409, "unknown", f"{node} runs an older base: it takes images only until it is updated")
+    b = await body(request)
+    offset = b.get("offset", 0)
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        return fail(400, "bad_request", "offset: a number of bytes")
+    r = await request.app["nodes"].call(node, "sessions.attach", timeout=120, filename=str(b.get("name", "")),
+                                        data=str(b.get("data", "")), offset=offset, last=bool(b.get("last", True)),
+                                        part=str(b.get("part") or ""))
+    if r.get("path"):
+        request.app["db"].event("you", "file", r["path"], data={"node": node})
     return ok(r)
 
 
@@ -1113,6 +1229,60 @@ async def fs_raw(request: web.Request) -> web.StreamResponse:
         return resp
     await resp.write_eof()
     return resp
+
+
+async def fetch_to(request: web.Request, dst: Path, size: int) -> None:
+    """A node's file, whole, into dst: by parts from a node that reads parts, else in one piece (up to its limit)."""
+    snap = request.app["nodes"].snapshots.get(request.match_info["node"]) or {}
+    with open(dst, "wb") as f:
+        if "fs.raw.range" not in (snap.get("features") or []):
+            f.write(base64.b64decode((await fs_call(request, "fs.raw", timeout=120))["data"]))
+            return
+        pos = 0
+        while pos < size:
+            part = await fs_call(request, "fs.raw", timeout=120, offset=pos, length=min(RAW_PART, size - pos))
+            data = base64.b64decode(part["data"])
+            if not data:
+                break  # the file shrank meanwhile
+            f.write(data)
+            pos += len(data)
+
+
+async def fs_preview(request: web.Request) -> web.StreamResponse:
+    """A presentation as PDF pages, for Files: made once on this computer (preview.py), then kept. With prepare=1,
+    only made, and said so, for the page to show what it waits for (the first time takes PowerPoint some seconds)."""
+    q, node = request.query, request.match_info["node"]
+    if not q.get("path", "").lower().endswith(preview.PRESENTATION):
+        raise ValueError("not a presentation")
+    info = await fs_call(request, "fs.read", timeout=60)  # its size and time, through the node's checks
+    if info["size"] > preview.MAX:
+        raise ValueError(f"larger than {preview.MAX // 2**20} MB: download it")
+    name = info.get("name") or q["path"].rsplit("/", 1)[-1]
+    k = preview.key(node, q.get("root", ""), info.get("path") or q["path"], info["size"],
+                    str(info.get("mtime_ns") or info.get("mtime")))
+    pdf = preview.folder() / f"{k}.pdf"
+    mark = pdf.with_suffix(".repaired")  # its pages came from a copy PowerPoint repaired: said with them
+    if not pdf.is_file():
+        async with preview.lock:
+            if not pdf.is_file():  # made while this one waited
+                if not preview.converter():
+                    raise NodeError("no_converter", "the hub's computer has neither LibreOffice nor PowerPoint to "
+                                                    "show it: download it", 501)
+                src = preview.folder() / f"{k}{Path(name).suffix.lower()}"
+                try:
+                    await fetch_to(request, src, info["size"])
+                    if await preview.convert(src, pdf):
+                        mark.touch()
+                except RuntimeError as e:
+                    raise NodeError("not_shown", str(e), 422) from None
+                finally:
+                    src.unlink(missing_ok=True)
+                preview.prune()
+    os.utime(pdf)  # shown now: kept the longest
+    if q.get("prepare"):
+        return ok({"ready": True, "by": preview.converter(), "repaired": mark.is_file()})
+    return web.FileResponse(pdf, headers={"Content-Type": "application/pdf", "Cache-Control": "private, max-age=3600",
+                                          "Content-Disposition": f"inline; filename*=UTF-8''{quote(Path(name).stem)}.pdf"})
 
 
 async def fs_write(request: web.Request) -> web.Response:
@@ -1478,8 +1648,8 @@ async def agent_api(request: web.Request) -> web.Response:
         t = task_of()
         eid = db.event(who, "result", title[:300], project, t["id"] if t else None, data)
         if t is not None:
-            db.comment(f"task:{t['id']}", who, f"Result: {title}" + (f"\n\n{d['note']}" if d.get("note") else ""),
-                       session=link)
+            db.comment(f"task:{t['id']}", who, f"Result: {title}" + "".join(f"\n\n{x}" for x in (
+                d.get("url"), f"`{path}`" if path else None, d.get("note")) if x), session=link)  # links to open it
             about = path or d.get("url")
             in_background(app, tell_linked(app, t, f"{who} posted a result: \"{title}\"" + (f" ({about})." if about else "."),
                                            link))
@@ -1558,6 +1728,7 @@ def create_app(dev: bool = False) -> web.Application:
     r.add_get("/api/agents/{node}/{sid}/subagents", subagents)
     r.add_get("/api/agents/{node}/{sid}/step", step)
     r.add_post("/api/agents/{node}/image", agent_image)
+    r.add_post("/api/agents/{node}/attach", agent_attach)
     r.add_post("/api/agents/{node}/{sid}/prompt", prompt)
     r.add_get("/api/agents/{node}/{sid}/screen", screen)
     r.add_post("/api/agents/{node}/{sid}/keys", keys)
@@ -1570,6 +1741,7 @@ def create_app(dev: bool = False) -> web.Application:
     r.add_get("/api/files/{node}/list", fs_list)
     r.add_get("/api/files/{node}/read", fs_read)
     r.add_get("/api/files/{node}/raw", fs_raw)
+    r.add_get("/api/files/{node}/preview", fs_preview)
     r.add_put("/api/files/{node}/write", fs_write)
     r.add_post("/api/files/{node}/{action:mkdir|move|delete|upload}", fs_manage)
     r.add_get("/api/terminals/{node}", terminal)

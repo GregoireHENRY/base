@@ -156,6 +156,26 @@ function row(i) {
     onclick = () => go('agents', i.node, i.session);
     acts.append(h('button', { onclick }, 'Open chat'), h('button', { onclick: () => toggleScreen(i, k, extra) }, 'Screen'));
     if (open.has(k)) toggleScreen(i, k, extra, true);
+  } else if (i.kind === 'task_input' && i.task.asked === false) {
+    // a step only you can take, left by its agent: done, not answered; a note goes from the task
+    title = i.task.title;
+    onclick = () => openTask(i.task.id);
+    const done = h('button', { class: 'primary', onclick: async () => {
+      if (done.disabled) return;
+      done.disabled = true;
+      try {
+        await api('POST', `/api/tasks/${i.task.id}/comments`, { kind: 'done', body: '' });
+        toast('Done');
+        state.overview.inbox = state.overview.inbox.filter((x) => x !== i);
+        draw();
+      } catch (e) {
+        toast(e.message);
+        done.disabled = false;
+      }
+    } }, 'Done');
+    extra.append(h('div', { class: 'muted small', style: 'width:100%' },
+      `${i.task.agent || 'An agent'} left you a step to take, not a question: do it, then press Done.`));
+    acts.append(done, h('button', { onclick }, 'Open task'));
   } else if (i.kind === 'task_input') {
     title = i.task.title;
     onclick = () => openTask(i.task.id);
@@ -184,11 +204,18 @@ function row(i) {
     onclick = () => go('projects', i.project);
     acts.append(h('button', { onclick }, 'Project'), h('button', { onclick: () => dismiss(i.key) }, 'Dismiss'));
   } else if (i.kind === 'task_review') {
+    // work its agent handed over as finished, shown by what it says it did (the hub's text): Approve accepts it, to
+    // Done, telling no one; changes are asked from the task (its plan above a bare Approve left unclear whether it
+    // approved the plan or the work)
     title = i.task.title;
     onclick = () => openTask(i.task.id);
+    const who = i.task.agent;
+    extra.append(h('div', { class: 'muted small', style: 'width:100%' }, who
+      ? `${who} handed it over as finished. Approve if it is right: it goes to Done, and ${who} is not told. If not, Open it and ask for changes.`
+      : 'Approve if it is right: it goes to Done.'));
     acts.append(h('button', { class: 'primary', onclick: async () => {
       try { await api('POST', `/api/tasks/${i.task.id}/comments`, { kind: 'approve', body: '' }); toast('Done'); state.overview.inbox = state.overview.inbox.filter((x) => x !== i); draw(); } catch (e) { toast(e.message); }
-    } }, 'Approve'), h('button', { onclick }, 'Open'));
+    } }, 'Approve: done'), h('button', { onclick }, 'Open'));
   } else if (i.kind === 'agent_done') {
     title = `${i.name || 'An agent'} finished`;
     onclick = () => { dismiss(i.key); go('agents', i.node, i.session); };
